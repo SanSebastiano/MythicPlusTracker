@@ -2,6 +2,14 @@
 
 All notable changes to MythicPlusTracker are documented here.
 
+## [1.6.1] - 2026-12-05
+
+### Changed
+- **Runen der Macht now wrap into centered rows** with slightly smaller icons, so the two Omnium Folio skills added in 12.1.7 fit the sidebar instead of running off both edges.
+
+### Fixed
+- **Runes lit up green although no Omnium research particles were left.** The node cost is now checked against the tree's currency balance; unlocked but unaffordable runes get a neutral tint instead.
+
 ## [1.6.0] - 2026-09-22
 
 ### Added

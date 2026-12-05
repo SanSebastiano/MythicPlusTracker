@@ -2,8 +2,8 @@
   
 # Mythic Plus Tracker
 
-![WoW Interface](https://img.shields.io/badge/WoW%20Interface-120100-blueviolet)
-![Version](https://img.shields.io/badge/Version-1.6.0-blue)
+![WoW Interface](https://img.shields.io/badge/WoW%20Interface-120107-blueviolet)
+![Version](https://img.shields.io/badge/Version-1.6.1-blue)
 [![License: CC BY-NC-ND 4.0](https://img.shields.io/badge/License-CC%20BY--NC--ND%204.0-lightgrey)](https://creativecommons.org/licenses/by-nc-nd/4.0/)
 
 <img src="docs/screenshots/overview.jpg" alt="Dashboard — Overview tab" width="900">
