@@ -3,10 +3,20 @@ local addonName, addon = ...
 -- Omnium Folio / Runes of Power trait system (Midnight, system ID 48)
 local TRAIT_SYSTEM_ID = 48
 
-local BUTTON_SIZE  = 40
-local BUTTON_GAP   = 8
-local TRAITNODES_GAP = 20   -- gap after the previous card (WeeklyVault)
+local BUTTON_SIZE  = 32
+local BUTTON_GAP   = 6
+local ROW_GAP      = 4      -- vertical gap between icon rows
+-- Gap after the previous card (WeeklyVault). Deliberately tight: the Sidebar's
+-- height is fixed at 550px and the second icon row costs ~24px it doesn't have,
+-- so this gap and CurrencyCard's pay for it. The 46px section banners still
+-- separate the cards visually.
+local TRAITNODES_GAP = 6
 local HEADER_TO_CONTENT_GAP = MPT_Sidebar.LAYOUT.HEADER_TO_CONTENT_GAP
+
+-- How many buttons fit across the sidebar's content width. The tree grew from
+-- 5 to 7 nodes in 12.1.7, and a single row ran off both edges of the panel.
+local MAX_PER_ROW = math.max(1, math.floor(
+    (MPT_Sidebar.LAYOUT.CONTENT_W + BUTTON_GAP) / (BUTTON_SIZE + BUTTON_GAP)))
 
 local POPUP_MIN_W   = 190
 local POPUP_MAX_W   = MPT_Sidebar.LAYOUT.WIDTH  -- a sensible cap for a floating popup
@@ -21,6 +31,21 @@ local ARTIFACT_R, ARTIFACT_G, ARTIFACT_B = addon.colorToRGB("ARTIFACT")
 -- Shown as a background tint (row/button), not an icon tint — icons for this
 -- state stay desaturated like the locked state, just at a higher alpha.
 local AVAILABLE_R, AVAILABLE_G, AVAILABLE_B, AVAILABLE_A = 0.2, 0.85, 0.3, 0.3
+
+-- Nodes whose gate is open but whose cost exceeds the currency on hand: a
+-- neutral tint instead of the green one, so green keeps meaning "affordable now".
+local UNAFFORDABLE_R, UNAFFORDABLE_G, UNAFFORDABLE_B, UNAFFORDABLE_A = 0.45, 0.5, 0.6, 0.28
+
+local STATE_LOCKED       = 0
+local STATE_PURCHASED    = 1
+local STATE_AVAILABLE    = 2
+local STATE_UNAFFORDABLE = 3
+
+-- The config/tree the buttons were built for. Kept module-wide because the
+-- currency lookup needs the treeID, and both the popup and the refresh path
+-- run long after loadTraitNodes returned.
+local activeConfigID
+local activeTreeID
 
 local function getConfigAndTree()
     if not (C_Traits and C_Traits.GetConfigIDBySystemID) then return nil, nil end
@@ -74,38 +99,74 @@ local function getActiveEntryID(nodeInfo)
     return nil
 end
 
-local function getVisualState(configID, nodeID)
+---How much of each trait currency the tree has available, keyed by currency ID.
+local function getTreeCurrencies(configID, treeID)
+    if not (configID and treeID and C_Traits and C_Traits.GetTreeCurrencyInfo) then return nil end
+    local currencyInfo = C_Traits.GetTreeCurrencyInfo(configID, treeID, false)
+    if not currencyInfo then return nil end
+
+    local quantities = {}
+    for _, currency in ipairs(currencyInfo) do
+        quantities[currency.traitCurrencyID] = currency.quantity or 0
+    end
+    return quantities
+end
+
+---`CanPurchaseRank` only answers "is this node unlocked and below max rank" — it
+---ignores whether the currency is actually on hand, which is why nodes used to
+---light up green with zero Omnium research particles. Falls back to "affordable"
+---when the cost can't be read, so a missing API never mislabels every node.
+local function canAfford(configID, nodeID, quantities)
+    if not (quantities and C_Traits.GetNodeCost) then return true end
+    local costs = C_Traits.GetNodeCost(configID, nodeID)
+    if not costs then return true end
+
+    for _, cost in ipairs(costs) do
+        if (quantities[cost.ID] or 0) < (cost.amount or 0) then return false end
+    end
+    return true
+end
+
+local function getVisualState(configID, nodeID, quantities)
     local nodeInfo = C_Traits.GetNodeInfo(configID, nodeID)
-    if not nodeInfo then return 0 end
-    if (nodeInfo.currentRank or 0) > 0 then return 1 end
+    if not nodeInfo then return STATE_LOCKED end
+    if (nodeInfo.currentRank or 0) > 0 then return STATE_PURCHASED end
     if nodeInfo.entryIDs then
         for _, entryID in ipairs(nodeInfo.entryIDs) do
             if C_Traits.CanPurchaseRank and C_Traits.CanPurchaseRank(configID, nodeID, entryID) then
-                return 2
+                return canAfford(configID, nodeID, quantities) and STATE_AVAILABLE or STATE_UNAFFORDABLE
             end
         end
     end
-    return 0
+    return STATE_LOCKED
 end
 
 local function applyVisualState(btn, state, currentRank)
-    btn.availableHighlight:Hide()
-    if state == 0 then
+    btn.stateHighlight:Hide()
+    if state == STATE_LOCKED then
         btn.icon:SetDesaturated(true)
         btn.icon:SetAlpha(0.4)
         btn.icon:SetVertexColor(1, 1, 1)
         btn.rankText:SetText("")
-    elseif state == 1 then
+    elseif state == STATE_PURCHASED then
         btn.icon:SetDesaturated(false)
         btn.icon:SetAlpha(1.0)
         btn.icon:SetVertexColor(1, 1, 1)
         btn.rankText:SetText(addon.colors.ARTIFACT .. currentRank .. addon.colors.RESET)
-    elseif state == 2 then
+    elseif state == STATE_AVAILABLE then
         btn.icon:SetDesaturated(true)
         btn.icon:SetAlpha(0.6)
         btn.icon:SetVertexColor(1, 1, 1)
         btn.rankText:SetText("")
-        btn.availableHighlight:Show()
+        btn.stateHighlight:SetColorTexture(AVAILABLE_R, AVAILABLE_G, AVAILABLE_B, AVAILABLE_A)
+        btn.stateHighlight:Show()
+    elseif state == STATE_UNAFFORDABLE then
+        btn.icon:SetDesaturated(true)
+        btn.icon:SetAlpha(0.5)
+        btn.icon:SetVertexColor(1, 1, 1)
+        btn.rankText:SetText("")
+        btn.stateHighlight:SetColorTexture(UNAFFORDABLE_R, UNAFFORDABLE_G, UNAFFORDABLE_B, UNAFFORDABLE_A)
+        btn.stateHighlight:Show()
     end
 end
 
@@ -157,7 +218,7 @@ local function showSelectionPopup(ownerBtn, configID, nodeID)
 
     local activeEntryID = getActiveEntryID(nodeInfo)
     local numEntries    = #nodeInfo.entryIDs
-    local nodeState     = getVisualState(configID, nodeID)
+    local nodeState     = getVisualState(configID, nodeID, getTreeCurrencies(configID, activeTreeID))
     local popupH        = numEntries * POPUP_ROW_H + POPUP_PAD * 2
 
     for i = #popup._rows + 1, numEntries do
@@ -214,14 +275,14 @@ local function showSelectionPopup(ownerBtn, configID, nodeID)
         row._ico:SetTexture(icon or "Interface\\Icons\\INV_Misc_QuestionMark")
         local isActive = (entryID == activeEntryID)
 
-        if nodeState == 0 then
+        if nodeState == STATE_LOCKED then
             row._bg:SetColorTexture(1, 1, 1, 0)
             row._ico:SetDesaturated(true)
             row._ico:SetAlpha(0.4)
             row._ico:SetVertexColor(1, 1, 1)
             row._lbl:SetTextColor(0.5, 0.5, 0.5)
             row._lbl:SetText(name or "?")
-        elseif nodeState == 1 then
+        elseif nodeState == STATE_PURCHASED then
             row._bg:SetColorTexture(1, 1, 1, 0)
             if isActive then
                 row._ico:SetDesaturated(false)
@@ -238,14 +299,20 @@ local function showSelectionPopup(ownerBtn, configID, nodeID)
             end
         else
             -- Purchasable but not yet chosen: gray icon (like the locked
-            -- state, just a bit brighter) + a visible green row background,
-            -- instead of the old barely-noticeable green icon tint.
+            -- state, just a bit brighter) + a visible row background, instead
+            -- of the old barely-noticeable green icon tint. Green stays
+            -- reserved for "the cost is covered right now".
             row._ico:SetDesaturated(true)
-            row._ico:SetAlpha(0.6)
             row._ico:SetVertexColor(1, 1, 1)
             row._lbl:SetTextColor(1, 1, 1)
             row._lbl:SetText(name or "?")
-            row._bg:SetColorTexture(AVAILABLE_R, AVAILABLE_G, AVAILABLE_B, AVAILABLE_A)
+            if nodeState == STATE_AVAILABLE then
+                row._ico:SetAlpha(0.6)
+                row._bg:SetColorTexture(AVAILABLE_R, AVAILABLE_G, AVAILABLE_B, AVAILABLE_A)
+            else
+                row._ico:SetAlpha(0.5)
+                row._bg:SetColorTexture(UNAFFORDABLE_R, UNAFFORDABLE_G, UNAFFORDABLE_B, UNAFFORDABLE_A)
+            end
         end
 
         row:SetPoint("TOPLEFT", popup, "TOPLEFT", POPUP_PAD, -(POPUP_PAD + (i - 1) * POPUP_ROW_H))
@@ -281,7 +348,7 @@ local function showSelectionPopup(ownerBtn, configID, nodeID)
     popup:Show()
 end
 
-local function createNodeButton(parent, configID, nodeID, xOffset)
+local function createNodeButton(parent, configID, nodeID, x, y, quantities)
     local nodeInfo = C_Traits.GetNodeInfo(configID, nodeID)
     if not nodeInfo then return end
 
@@ -296,7 +363,7 @@ local function createNodeButton(parent, configID, nodeID, xOffset)
 
     local btn = CreateFrame("Button", nil, parent)
     btn:SetSize(BUTTON_SIZE, BUTTON_SIZE)
-    btn:SetPoint("LEFT", parent, "LEFT", xOffset, 0)
+    btn:SetPoint("TOPLEFT", parent, "TOPLEFT", x, y)
     btn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
 
     local bg = btn:CreateTexture(nil, "BACKGROUND")
@@ -304,15 +371,15 @@ local function createNodeButton(parent, configID, nodeID, xOffset)
     bg:SetAtlas(addon.theme.CARD_ICON_BACKGROUND, true)
     bg:SetAlpha(0.6)
 
-    -- Shown only for the "purchasable, not yet chosen" state (see applyVisualState).
-    local availableHighlight = btn:CreateTexture(nil, "BORDER")
-    availableHighlight:SetAllPoints(btn)
-    availableHighlight:SetColorTexture(AVAILABLE_R, AVAILABLE_G, AVAILABLE_B, AVAILABLE_A)
-    availableHighlight:Hide()
-    btn.availableHighlight = availableHighlight
+    -- Tinted and shown per state by applyVisualState: green while the node can
+    -- be bought right now, neutral while it is unlocked but unaffordable.
+    local stateHighlight = btn:CreateTexture(nil, "BORDER")
+    stateHighlight:SetAllPoints(btn)
+    stateHighlight:Hide()
+    btn.stateHighlight = stateHighlight
 
     local icon = btn:CreateTexture(nil, "ARTWORK")
-    icon:SetSize(30, 30)
+    icon:SetSize(24, 24)
     icon:SetPoint("CENTER", btn, "CENTER", 0, 0)
     icon:SetTexture(iconTex)
     icon:SetTexCoord(5/64, 59/64, 5/64, 59/64)
@@ -327,7 +394,7 @@ local function createNodeButton(parent, configID, nodeID, xOffset)
     rankText:SetJustifyH("RIGHT")
     btn.rankText = rankText
 
-    local state       = getVisualState(configID, nodeID)
+    local state       = getVisualState(configID, nodeID, quantities)
     local currentRank = nodeInfo.currentRank or 0
     applyVisualState(btn, state, currentRank)
 
@@ -381,10 +448,14 @@ local nodeButtons = {}
 local eventFrame
 
 local function refreshButtons()
+    -- One currency lookup for the whole pass; every node is measured against
+    -- the same balance anyway.
+    local quantities = getTreeCurrencies(activeConfigID, activeTreeID)
+
     for _, btn in ipairs(nodeButtons) do
         local nodeInfo = C_Traits.GetNodeInfo(btn._configID, btn._nodeID)
         if nodeInfo then
-            local state       = getVisualState(btn._configID, btn._nodeID)
+            local state       = getVisualState(btn._configID, btn._nodeID, quantities)
             local currentRank = nodeInfo.currentRank or 0
             applyVisualState(btn, state, currentRank)
 
@@ -406,33 +477,52 @@ end
 function MPT_Sidebar:loadTraitNodes(sidebar, cursor)
     addon.debugMessage("Loading sidebar: trait nodes...")
 
-    -- Advance the cursor unconditionally (even if the trait system isn't
-    -- available) so the vertical space below is reserved exactly like before.
+    -- The nodes are read before the cursor moves, because the height reserved
+    -- below now depends on how many rows they wrap into.
+    local configID, treeID = getConfigAndTree()
+    local nodeIDs = (configID and treeID) and getSortedNodeIDs(configID, treeID) or {}
+
+    -- With no nodes at all, space for a single row is still reserved, so the
+    -- card below sits exactly where it did before.
+    local rowCount = math.max(1, math.ceil(#nodeIDs / MAX_PER_ROW))
+    local perRow   = math.max(1, math.ceil(#nodeIDs / rowCount))
+    local contentH = rowCount * BUTTON_SIZE + (rowCount - 1) * ROW_GAP
+
     local headerY = cursor:current() - TRAITNODES_GAP
     local contentY = headerY - addon.SIDEBAR_SECTION_HEADER_HEIGHT - HEADER_TO_CONTENT_GAP
-    cursor:advance(TRAITNODES_GAP + addon.SIDEBAR_SECTION_HEADER_HEIGHT + HEADER_TO_CONTENT_GAP + BUTTON_SIZE)
+    cursor:advance(TRAITNODES_GAP + addon.SIDEBAR_SECTION_HEADER_HEIGHT + HEADER_TO_CONTENT_GAP + contentH)
 
     addon.createSidebarSectionHeader(sidebar, headerY, MPT_Sidebar.LAYOUT.CONTENT_W, addon.locale["SIDEBAR_TRAITNODES_HEADER"])
 
-    local configID, treeID = getConfigAndTree()
     if not configID or not treeID then
         addon.debugMessage("TraitNodes: trait system not available (system ID " .. TRAIT_SYSTEM_ID .. ")")
         return
     end
-
-    local nodeIDs = getSortedNodeIDs(configID, treeID)
     if #nodeIDs == 0 then return end
 
-    local totalW = #nodeIDs * BUTTON_SIZE + (#nodeIDs - 1) * BUTTON_GAP
+    activeConfigID = configID
+    activeTreeID   = treeID
+
+    local totalW = perRow * BUTTON_SIZE + (perRow - 1) * BUTTON_GAP
 
     local frame = CreateFrame("Frame", nil, sidebar)
-    frame:SetSize(totalW, BUTTON_SIZE)
+    frame:SetSize(totalW, contentH)
     frame:SetPoint("TOP", sidebar, "TOP", 0, contentY)
+
+    local quantities = getTreeCurrencies(configID, treeID)
 
     wipe(nodeButtons)
     for i, nodeID in ipairs(nodeIDs) do
-        local xOffset = (i - 1) * (BUTTON_SIZE + BUTTON_GAP)
-        local btn = createNodeButton(frame, configID, nodeID, xOffset)
+        -- Rows are centered individually, so a short last row sits under the
+        -- middle of the one above it rather than flush left.
+        local row       = math.floor((i - 1) / perRow)
+        local col       = (i - 1) % perRow
+        local inThisRow = math.min(perRow, #nodeIDs - row * perRow)
+        local rowW      = inThisRow * BUTTON_SIZE + (inThisRow - 1) * BUTTON_GAP
+        local x = math.floor((totalW - rowW) / 2) + col * (BUTTON_SIZE + BUTTON_GAP)
+        local y = -row * (BUTTON_SIZE + ROW_GAP)
+
+        local btn = createNodeButton(frame, configID, nodeID, x, y, quantities)
         if btn then table.insert(nodeButtons, btn) end
     end
 
