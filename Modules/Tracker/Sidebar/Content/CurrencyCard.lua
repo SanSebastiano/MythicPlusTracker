@@ -12,7 +12,10 @@ local SLOT_W    = 34
 local SLOT_GAP  = 4
 local ICON_SIZE = 22
 local SLOT_H    = ICON_SIZE + 4 + 16  -- icon + gap + amount text
-local CURRENCY_GAP = 20   -- gap after the previous card (TraitNodes)
+-- Gap after the previous card (TraitNodes). Tightened from 20px so the amounts
+-- below the icons clear the frame's bottom border again after the trait row
+-- wrapped into two rows (see TraitNodesCard.lua).
+local CURRENCY_GAP = 8
 local HEADER_TO_CONTENT_GAP = MPT_Sidebar.LAYOUT.HEADER_TO_CONTENT_GAP
 
 ---The progress value a currency's cap is measured against, paired with that
